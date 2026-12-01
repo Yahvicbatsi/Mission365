@@ -1,0 +1,105 @@
+
+RENOMMER UNE ASSEMBLÉE (v22)
+- Super administrateur : onglet « Assemblées », bouton « Modifier le nom » sur chaque assemblée (nom et ville).
+- Administrateur d'assemblée : onglet « Utilisateurs », carte « Votre assemblée » (sa propre assemblée seulement).
+- Obligatoire : republier firestore.rules (l'administrateur d'assemblée peut désormais modifier le nom et la ville de la sienne, rien d'autre).
+
+NOUVEAU DESIGN (v21)
+- Fond ivoire, marine et or (les couleurs suivent toujours la personnalisation de l'église), titres en serif (Fraunces) et texte Inter, icônes fines à la place des emojis.
+- Nouveaux : en-tête clair avec cloche, barre du bas à 4 onglets avec trait doré, carte « Âmes accompagnées sur 365 » avec les 4 étapes, liste de contacts avec boutons Appeler / SMS de 44 px, filtres en pastilles, prières en deux onglets (À prier / Exaucées), demandes d'accès en cartes, écran de connexion avec bandeau marine.
+- Fichier theme.css (chargé après tailwind.css) : c'est lui qui porte le design. Les polices viennent de Google Fonts : sans internet, l'application utilise une police de secours (Georgia / police du téléphone).
+- Présentation d'ouverture avec fond musical : la présentation (5 écrans) s'affiche au premier lancement, puis via « Revoir la présentation » sur l'écran de connexion. Un bouton haut-parleur (en haut à gauche) coupe ou remet la musique ; le choix est mémorisé. La musique démarre au premier toucher (les téléphones interdisent le son avant) et s'arrête en fondu à la fin de la présentation.
+- Musique : par défaut, des nappes douces générées par le téléphone (aucun fichier, aucun droit d'auteur). Pour votre propre musique LIBRE DE DROITS : déposez un fichier music/ambiance.mp3 à côté de index.html (il remplace la synthèse). Vérifiez la licence avant de publier une musique.
+- Non repris dans le code (maquette seulement) : le compteur « personnes qui prient » (il demanderait une nouvelle donnée et de nouvelles règles).
+
+MISSION 365 - Version multi-églises (Firebase, utilisable hors-ligne)
+
+Contenu
+- index.html, app.js : l'application (src/app.jsx = code source lisible)
+- manifest.json, sw.js, icônes : installation sur le téléphone et usage hors-ligne
+- libs/ : bibliothèques (React, Firebase) hébergées avec l'application : plus aucune dépendance externe au démarrage
+- tailwind.css : styles précompilés (plus rapides et plus légers que le calcul dans le téléphone). Si de nouvelles classes de style sont ajoutées au code, ce fichier doit être régénéré (demandez-le à Claude).
+- bible/lsg.json : Bible Louis Segond 1910 (domaine public), installée automatiquement
+- firestore.rules : règles de sécurité de la base de données
+- netlify/functions/assistant.js : assistant IA (OPTIONNEL)
+
+Multi-églises (plusieurs églises indépendantes sur un seul site)
+- Un Administrateur de plateforme (vous) ouvre les églises. Il ne voit JAMAIS les contacts ni les prières : seulement le nom de chaque église, le nombre d'assemblées et le total d'âmes suivies.
+- Première installation (site neuf) : sur l'écran de connexion, touchez « Première installation de la plateforme » et créez votre compte. Il devient Administrateur de la plateforme. Possible une seule fois.
+- Ouvrir une église, deux façons :
+  1) AUTOMATIQUE : dans l'onglet « Codes », générez un code à usage unique et donnez-le au responsable. Il va sur « Demander une église », remplit le formulaire avec le code : son église s'ouvre tout de suite et il devient Super administrateur de SON église.
+  2) MANUELLE : sans code, la demande arrive dans l'onglet « Demandes ». « Valider » ouvre l'église ; « Refuser » ou « Supprimer » écarte une demande fausse.
+  Chaque église a ensuite sa personnalisation, ses assemblées et ses membres, totalement séparés des autres.
+- Supprimer une église : onglet « Églises » > « Supprimer cette église » (il faut taper SUPPRIMER). La suppression est faite CÔTÉ SERVEUR (fonction delete-church, réservée à l'administrateur de la plateforme) et efface TOUT : l'arbre complet de l'église (assemblées, contacts, prières, événements, cours, quartiers, fichiers, sous-collections), les codes d'invitation, les comptes des membres (profil ET connexion Firebase Authentication), leur progression, quota IA, abonnements push, les notifications liées et le code d'église utilisé. Un administrateur de la plateforme n'est jamais supprimé. Si le serveur manque de temps, l'application relance seule jusqu'à la fin. Une trace (nom, date, nombres) reste dans la collection « deletionLog », lisible seulement avec le compte de service. Cette fonction exige le déploiement avec fonctions serveur et FIREBASE_SERVICE_ACCOUNT (voir « Fonctions serveur »).
+- Vous avez déjà un site v15 (une église en service) : la première installation n'est plus possible. Créez un compte avec une adresse e-mail à part (via « Demander une église » avec un nom quelconque), puis dans Firebase > Firestore > users > (ce compte) : changez role en platform_admin et supprimez les champs requestType, churchName, city, phone. Les églises existantes continuent de fonctionner sans changement.
+- Republiez firestore.rules (Firebase > Firestore > Règles > Publier) AVANT de mettre en ligne cette version.
+
+Personnalisation : le Super administrateur ouvre l'onglet « Personnalisation » pour changer le nom, le logo, la phrase d'accroche et les couleurs (valable pour toute l'église).
+
+Quartiers : les évangélisateurs et les administrateurs peuvent ajouter des quartiers (bouton « ＋ Ajouter un quartier » dans Cartographie, ou « ＋ » à côté de la liste dans le formulaire d'un contact). Après mise à jour, republiez firestore.rules.
+
+Contacts : boutons « Appeler » et « SMS » sur chaque personne enregistrée. Seul celui qui a enregistré un contact peut le modifier ; le discipulateur ajoute le suivi (étape, notes) ; le Super administrateur et l'administrateur d'assemblée peuvent seulement le supprimer. Republiez firestore.rules après mise à jour.
+
+Contacts : transfert de la fiche par un administrateur (Suivi des Âmes), notes de suivi avec auteur et date (jamais écrasées), sauvegarde téléchargeable (onglet Statistiques) à faire chaque semaine.
+
+Design : thème « Mission 365 (marine & or) » par défaut, nouveau logo (icônes régénérées), tableau de bord avec carte d'accueil, barre de navigation du bas sur téléphone (Accueil, Contacts, Bible, Plus), listes de contacts avec avatars et filtres. Les couleurs et le logo restent modifiables dans Personnalisation.
+
+Notifications (cloche dans l'application + push)
+- Cloche 🔔 en haut de l'écran, pour tout le monde. Elle prévient pour : nouvelle demande d'église (plateforme) ; nouvelle demande d'accès d'un membre (super administrateur et administrateurs de l'assemblée) ; demande acceptée ou refusée ; changement de rôle (toute transition) ; changement d'assemblée (la personne ET les administrateurs de l'assemblée d'arrivée) ; fiche de suivi transférée (le nouveau ET l'ancien responsable). Les messages sont génériques : jamais le nom d'un contact. Supprimées après 30 jours.
+- Republiez firestore.rules (collections notifs et pushSubs). Sans cela, la cloche reste vide.
+- Push (alertes application fermée) : OPTIONNEL, il demande le déploiement avec fonctions serveur et les variables d'environnement (voir « Fonctions serveur »). Chaque personne touche ensuite 🔔 > « Activer les notifications sur cet appareil ». Tous les destinataires sont servis, sans limite de nombre (envoi par paquets, reprise automatique).
+- iPhone : iOS 16.4 minimum ET application installée sur l'écran d'accueil. Android et ordinateur : directement dans le navigateur.
+- Un compte en attente peut activer les notifications sur son écran « en attente » pour être prévenu dès que sa demande est traitée.
+- Sans push configuré, la cloche fonctionne quand même (dans l'application). Le bouton d'activation n'apparaît que si le serveur est configuré.
+
+Mise en ligne
+1. Le site seul (sans fonctions serveur) peut être publié en glissant le dossier sur app.netlify.com/drop. Cela suffit pour les comptes, contacts, cloche, etc. Mais le glisser-déposer NE DOIT PAS être considéré comme suffisant pour activer les fonctions serveur : l'assistant IA, le push et la suppression sécurisée d'église ne fonctionneront pas avec cette méthode. Pour ces trois fonctions, suivez « Fonctions serveur » ci-dessous.
+2. Firebase > Authentication > Paramètres > Domaines autorisés : ajoutez l'adresse du site.
+3. Firebase > Firestore > Règles : copiez le contenu de firestore.rules, puis Publier (à refaire à chaque nouvelle version).
+4. IMPORTANT : avant de partager le lien, créez VOUS-MÊME le premier compte avec « Première installation de la plateforme » : il devient Administrateur de la plateforme.
+
+Fonctions serveur (assistant IA, push, suppression sécurisée d'église)
+Déploiement : utilisez l'UNE de ces deux méthodes (jamais le glisser-déposer) ; le fichier netlify.toml (à la racine) indique à Netlify où sont les fonctions.
+  a) GitHub : mettez le contenu du dossier mission365 dans un dépôt (netlify.toml à la racine), puis Netlify > Add new site > Import an existing project. Commande de build : vide. Dossier à publier : . (point).
+  b) Netlify CLI : npm install -g netlify-cli ; netlify login ; dans le dossier du site : netlify init (une fois), puis netlify deploy --prod.
+Vérification obligatoire :
+  - Netlify > Logs > Functions : « assistant », « push » et « delete-church » doivent être listées.
+  - Ouvrez https://VOTRE-SITE/.netlify/functions/push dans un navigateur : {"key":"..."} = fonctions déployées ET variables présentes. 404 = les fonctions ne sont pas déployées. 501 = variables manquantes.
+Variables d'environnement : à saisir UNIQUEMENT dans Netlify > Site configuration > Environment variables (cochez « Contains secret values » si proposé), puis redéployer. Jamais dans un fichier du site, ni dans un message.
+  - FIREBASE_SERVICE_ACCOUNT : Firebase > Paramètres du projet > Comptes de service > Générer une nouvelle clé privée ; collez TOUT le contenu du fichier .json, puis supprimez ce fichier de votre ordinateur. Ce compte a un accès administrateur à Firebase : ne le partagez jamais.
+  - VAPID_PUBLIC_KEY et VAPID_PRIVATE_KEY (push) : générez-les avec « node tools/generer-cles-push.js » ; elles s'affichent seulement dans le terminal, ne les enregistrez dans aucun fichier. Seule la clé publique est lue par l'application (via la fonction push) ; la clé privée ne quitte jamais le serveur.
+  - ANTHROPIC_API_KEY (assistant IA).
+  - Facultatives : VAPID_SUBJECT (mailto:), AI_DAILY_LIMIT, PUSH_BUDGET_MS, DELETE_BUDGET_MS.
+Si des clés ont été diffusées (par exemple celles de l'ancien fichier NETLIFY-VARIABLES-PRIVE.txt de la v19, qui n'existe plus), considérez-les comme compromises : régénérez-les et remplacez-les dans Netlify.
+Les dossiers netlify/, src/, tests/ et tools/ ne sont pas servis comme pages du site (netlify.toml).
+
+Tests (sur votre ordinateur, avec Node 18+ ; aucun accès à Firebase)
+  node tests/serveur.test.js         push (plusieurs églises, 350 destinataires, reprise, doublons) et suppression d'église
+  node tests/notifications.test.js   chaque changement de rôle, d'assemblée et transfert de fiche
+Ces tests utilisent un faux Firestore en mémoire. Les règles Firestore ne sont PAS exécutées : après publication, essayez à la main (demande d'accès, validation, changement de rôle et d'assemblée, transfert).
+
+Assistant IA (optionnel)
+Sans cette étape, l'assistant propose seulement des versets. Pour l'activer : déploiement avec fonctions serveur (voir « Fonctions serveur »), puis variable ANTHROPIC_API_KEY dans Netlify.
+Protection contre les abus et les dépenses :
+- Chaque membre est limité à 20 questions par fenêtre de 24 h (variable AI_DAILY_LIMIT pour changer ce nombre). Le compteur est enregistré dans Firestore (collection « usage ») ; les règles empêchent un membre de le baisser ou de le remettre à zéro. Republiez firestore.rules.
+- Seuls les membres approuvés d'une église existante peuvent poser une question ; la longueur des questions et de la réponse est plafonnée.
+- Fixez TOUJOURS une limite de dépense mensuelle sur le compte Anthropic : c'est la protection finale.
+
+Sauvegarde et restauration (onglet Statistiques, administrateurs)
+- Sauvegarde : « Télécharger une sauvegarde » (fichier .json) à faire chaque semaine et à garder hors du téléphone (e-mail à soi-même, ordinateur, clé USB). Elle contient les contacts, prières, événements, cours et quartiers ajoutés de l'assemblée. Elle ne contient pas : les comptes des membres, les fichiers joints aux cours.
+- Restauration : « Restauration » > choisir le fichier. L'application contrôle que la sauvegarde appartient bien à cette assemblée, affiche un aperçu (ce qui manque), puis « Restaurer ce qui manque ». Elle recrée ce qui a été supprimé ; elle n'écrase ni ne supprime rien. Elle ne ramène pas une fiche modifiée à son ancienne version. Si elle s'interrompt, relancez-la : ce qui est déjà restauré n'est pas refait.
+- Essayez la restauration UNE FOIS, maintenant, avec une fausse fiche supprimée, pour être sûr de la savoir faire le jour où il le faudra.
+- Pour une perte totale de la base Firebase : activez aussi les sauvegardes automatiques de Firestore (Firebase > Firestore > Sauvegardes, offre Blaze) si l'église le justifie.
+
+Utilisation hors-ligne
+1. Ouvrez l'application une première fois AVEC internet et connectez-vous.
+2. Parcourez les pages dont vous aurez besoin.
+3. Ensuite l'application s'ouvre sans internet. Les modifications faites hors-ligne sont envoyées au retour d'internet.
+Important : le site doit être en ligne (https, ex. Netlify). Ouvrir les fichiers directement depuis le téléphone ou l'ordinateur ne permet pas le hors-ligne.
+L'application mémorise votre session : une fois connecté, elle s'ouvre sans internet.
+Il faut internet pour : la première connexion, créer un compte, approuver un nouveau membre.
+
+Modifier le code
+Le code source est dans src/app.jsx. Après chaque modification, recompilez avec :
+  npx esbuild src/app.jsx --jsx=transform --target=es2018 --minify --outfile=app.js
+puis incrémentez le nom du cache (mission365-vN) dans sw.js. Ne modifiez jamais app.js directement.
