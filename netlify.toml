@@ -3,6 +3,10 @@
   publish = "."
   functions = "netlify/functions"
 
+# Rappels de suivi : tâche planifiée, chaque matin à 06:00 UTC (07:00 à Brazzaville/Kinshasa). Visible dans Netlify > Functions (étiquette « Scheduled »).
+[functions."followup-reminders"]
+  schedule = "0 6 * * *"
+
 # Ne jamais publier le code source, les tests ni les outils comme pages du site
 [[redirects]]
   from = "/netlify/*"
