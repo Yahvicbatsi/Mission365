@@ -50,6 +50,7 @@ async function sendToUser(uid, payload) {
 }
 
 exports.encrypt = encrypt;
+exports.sendToUser = sendToUser;
 exports.handler = async (event) => {
   if (event.httpMethod === "OPTIONS") return { statusCode: 204, headers: CORS, body: "" };
   /* GET : renvoie la clé PUBLIQUE de push (la clé privée ne quitte jamais le serveur) */
