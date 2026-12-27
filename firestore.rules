@@ -1,0 +1,478 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Fonctions utilitaires ----------
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+
+    function role() { return me().role; }
+    function isPlatformAdmin() {
+      return hasProfile() && role() == 'platform_admin';
+    }
+    function isActive() {
+      return hasProfile() && role() in ['org_admin', 'asm_admin', 'evangelisateur', 'discipulateur', 'nouveau_converti']
+        && exists(/databases/$(database)/documents/orgs/$(me().orgId));
+    }
+    // Création automatique d'une église avec un code à usage unique (même lot : code consommé + église + compte)
+    function selfChurch(orgId) {
+      return signedIn() && orgId == request.auth.uid + 'o'
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'org_admin'
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.orgId == orgId
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('requestType', '') == 'church'
+        && getAfter(/databases/$(database)/documents/churchCodes/$(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.churchCode)).data.usedBy == request.auth.uid;
+    }
+    function isOrgAdmin(orgId) { return isActive() && role() == 'org_admin' && me().orgId == orgId; }
+    function isAsmAdmin(orgId, asmId) { return isActive() && role() == 'asm_admin' && me().orgId == orgId && me().asmId == asmId; }
+    function inOrg(orgId) { return isActive() && me().orgId == orgId; }
+    function inAsm(orgId, asmId) { return isActive() && me().orgId == orgId && me().asmId == asmId; }
+    function isField(orgId, asmId) {   // personnes qui voient les contacts
+      return inAsm(orgId, asmId) && role() in ['org_admin', 'asm_admin', 'evangelisateur', 'discipulateur'];
+    }
+
+    // Création de l'église : possible UNE seule fois (meta/bootstrap n'existe pas encore)
+    function isBootstrap() {
+      return signedIn()
+        && !exists(/databases/$(database)/documents/meta/bootstrap)
+        && getAfter(/databases/$(database)/documents/meta/bootstrap).data.by == request.auth.uid;
+    }
+
+    // ---------- meta/bootstrap : créé UNE seule fois, avec le compte Administrateur de la plateforme ----------
+    match /meta/{doc} {
+      allow read: if false;
+      allow create: if signedIn() && doc == 'bootstrap'
+        && !exists(/databases/$(database)/documents/meta/bootstrap)
+        && request.resource.data.by == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'platform_admin';
+      allow update, delete: if false;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      // Profil personnel ; le super admin lit son église, l'admin d'assemblée la sienne (filtre asmId)
+      allow get: if signedIn() && (
+        request.auth.uid == uid
+        || (isPlatformAdmin() && resource.data.get('requestType', '') == 'church')
+        || isOrgAdmin(resource.data.orgId)
+        || (isActive() && role() == 'asm_admin' && me().asmId == resource.data.asmId));
+      allow list: if signedIn() && (
+        (isPlatformAdmin() && resource.data.get('requestType', '') == 'church')
+        || isOrgAdmin(resource.data.orgId)
+        || (isActive() && role() == 'asm_admin' && me().asmId == resource.data.asmId));
+
+      allow create: if signedIn() && request.auth.uid == uid && (
+        // Demande d'ouverture d'église : en attente, sans rattachement, validée par la plateforme
+        (request.resource.data.get('requestType', '') == 'church'
+          && request.resource.data.role == 'en_attente'
+          && !('orgId' in request.resource.data) && !('asmId' in request.resource.data)
+          && request.resource.data.churchName is string
+          && request.resource.data.churchName.size() >= 2 && request.resource.data.churchName.size() <= 80)
+        || (request.resource.data.get('requestType', '') != 'church'
+          && request.resource.data.role == 'en_attente'
+          && exists(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode))
+          && get(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode)).data.orgId == request.resource.data.orgId
+          && get(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode)).data.asmId == request.resource.data.asmId)
+        || (request.resource.data.role == 'org_admin'
+          && request.resource.data.get('requestType', '') == 'church'
+          && request.resource.data.orgId == uid + 'o' && request.resource.data.asmId == uid + 'a'
+          && request.resource.data.churchCode is string
+          && get(/databases/$(database)/documents/churchCodes/$(request.resource.data.churchCode)).data.used == false
+          && getAfter(/databases/$(database)/documents/churchCodes/$(request.resource.data.churchCode)).data.usedBy == uid
+          && existsAfter(/databases/$(database)/documents/orgs/$(uid + 'o'))
+          && existsAfter(/databases/$(database)/documents/orgs/$(uid + 'o')/assemblies/$(uid + 'a')))
+        || (request.resource.data.role == 'platform_admin'
+          && isBootstrap()
+          && !('orgId' in request.resource.data)));
+
+      // Jamais sur soi-même, jamais vers/depuis super admin ; orgId immuable
+      // Administrateur de la plateforme : valide (org_admin, avec l'église créée dans le même lot) ou refuse une demande d'église
+      allow update: if (isPlatformAdmin() && request.auth.uid != uid
+          && resource.data.get('requestType', '') == 'church' && resource.data.role == 'en_attente'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'orgId', 'asmId'])
+          && (request.resource.data.role == 'bloque'
+              || (request.resource.data.role == 'org_admin'
+                  && request.resource.data.orgId == uid + 'o'
+                  && request.resource.data.asmId == uid + 'a'
+                  && existsAfter(/databases/$(database)/documents/orgs/$(uid + 'o'))
+                  && existsAfter(/databases/$(database)/documents/orgs/$(uid + 'o')/assemblies/$(uid + 'a')))))
+        || signedIn() && request.auth.uid != uid
+        && !(resource.data.role in ['org_admin', 'platform_admin'])
+        && request.resource.data.role in ['en_attente', 'bloque', 'nouveau_converti', 'evangelisateur', 'discipulateur', 'asm_admin']
+        && (
+          // Super admin : rôle et assemblée (l'assemblée d'arrivée doit exister dans l'église)
+          (isOrgAdmin(resource.data.orgId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'asmId'])
+            && exists(/databases/$(database)/documents/orgs/$(resource.data.orgId)/assemblies/$(request.resource.data.asmId)))
+          // Admin d'assemblée : rôle seulement, sans créer d'autre admin d'assemblée
+          || (isActive() && role() == 'asm_admin' && me().asmId == resource.data.asmId
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+              && resource.data.role != 'asm_admin' && request.resource.data.role != 'asm_admin'));
+
+      // Seule la plateforme peut supprimer, et seulement les comptes liés à une demande/création d'église
+      allow delete: if isPlatformAdmin() && request.auth.uid != uid && resource.data.get('requestType', '') == 'church';
+    }
+
+    // ---------- churchCodes : codes à usage unique créés par la plateforme ----------
+    match /churchCodes/{code} {
+      allow get: if signedIn();
+      allow list: if isPlatformAdmin();
+      allow create: if isPlatformAdmin() && request.resource.data.used == false;
+      allow update: if signedIn() && resource.data.used == false
+        && request.resource.data.used == true && request.resource.data.usedBy == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'usedBy', 'usedAt'])
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.churchCode == code;
+      allow delete: if isPlatformAdmin();
+    }
+
+    // ---------- joinCodes : lecture d'UN code à la fois (pas de liste) ----------
+    match /joinCodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if isPlatformAdmin() || isOrgAdmin(request.resource.data.orgId) || selfChurch(request.resource.data.orgId);
+      allow update: if false;
+      allow delete: if isPlatformAdmin();
+    }
+
+    // ---------- usage : compteur de l'assistant IA (fenêtre de 24 h par personne) ----------
+    // Un membre ne peut que l'augmenter d'une unité à la fois ; il ne peut ni le baisser ni le remettre à zéro avant la fin de la fenêtre.
+    match /usage/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid && isActive()
+        && request.resource.data.keys().hasOnly(['count', 'resetAt'])
+        && request.resource.data.count == 1
+        && request.resource.data.resetAt >= request.time + duration.value(23, 'h')
+        && request.resource.data.resetAt <= request.time + duration.value(24, 'h');
+      allow update: if signedIn() && request.auth.uid == uid && isActive()
+        && request.resource.data.keys().hasOnly(['count', 'resetAt'])
+        && ((resource.data.resetAt > request.time
+              && request.resource.data.count == resource.data.count + 1
+              && request.resource.data.resetAt == resource.data.resetAt)
+            || (resource.data.resetAt <= request.time
+              && request.resource.data.count == 1
+              && request.resource.data.resetAt >= request.time + duration.value(23, 'h')
+              && request.resource.data.resetAt <= request.time + duration.value(24, 'h')));
+      allow delete: if false;
+    }
+
+    // ---------- progress : chacun son avancement ----------
+    match /progress/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // ---------- orgs ----------
+    match /orgs/{orgId} {
+      allow get: if isPlatformAdmin() || inOrg(orgId);
+      allow list: if isPlatformAdmin();
+      allow create: if isPlatformAdmin()
+        || (selfChurch(orgId) && request.resource.data.name is string
+            && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 80);
+      allow update: if isOrgAdmin(orgId);
+      // La suppression d'une église n'est possible QUE côté serveur (fonction delete-church, compte de service) : elle est récursive et complète.
+      allow delete: if false;
+
+      match /courses/{id} {
+        allow read: if inOrg(orgId) || isPlatformAdmin();
+        allow create: if isPlatformAdmin() || selfChurch(orgId);
+        allow delete: if isPlatformAdmin();
+        allow write: if isActive() && me().orgId == orgId && role() in ['org_admin', 'asm_admin', 'discipulateur'];
+      }
+
+      // Quartiers : l'équipe de terrain peut en ajouter, seuls les responsables peuvent modifier ou supprimer
+      match /zones/{id} {
+        allow read: if inOrg(orgId) || isPlatformAdmin();
+        allow delete: if isPlatformAdmin();
+        allow create: if isActive() && me().orgId == orgId
+          && role() in ['org_admin', 'asm_admin', 'evangelisateur']
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 40;
+        allow update, delete: if isActive() && me().orgId == orgId && role() in ['org_admin', 'asm_admin'];
+      }
+
+      // Petits fichiers de cours (≤ 700 Ko) partagés avec toute l'église
+      match /files/{id} {
+        allow read: if inOrg(orgId);
+        allow create, update: if isActive() && me().orgId == orgId && role() in ['org_admin', 'asm_admin', 'discipulateur']
+          && request.resource.data.size <= 716800;
+        allow delete: if isPlatformAdmin()
+          || (isActive() && me().orgId == orgId && role() in ['org_admin', 'asm_admin', 'discipulateur']);
+      }
+
+      match /assemblies/{asmId} {
+        // Lien fiche-compte : code personnel créé par le responsable de la fiche
+        match /liens/{code} {
+          allow get: if inAsm(orgId, asmId) && (resource == null || resource.data.memberUid == ''
+            || request.auth.uid in [resource.data.memberUid, resource.data.responsableUid]);
+          allow list: if isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId);
+          allow list: if inAsm(orgId, asmId) && (resource.data.memberUid == request.auth.uid || resource.data.responsableUid == request.auth.uid);
+          allow create: if inAsm(orgId, asmId) && request.resource.data.responsableUid == request.auth.uid
+            && request.resource.data.memberUid == '' && code.size() >= 12
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/contacts/$(request.resource.data.contactId)).data.createdBy == request.auth.uid;
+          allow update: if inAsm(orgId, asmId) && resource.data.memberUid == ''
+            && resource.data.responsableUid != request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUid'])
+            && request.resource.data.memberUid == request.auth.uid;
+        }
+        // Niveaux : demandés par la personne, confirmés par le responsable, validés par le pasteur
+        match /niveaux/{id} {
+          allow read: if inAsm(orgId, asmId) && (resource.data.uid == request.auth.uid || resource.data.responsableUid == request.auth.uid)
+            || isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId);
+          allow create: if inAsm(orgId, asmId) && request.resource.data.uid == request.auth.uid && request.resource.data.statut == 'propose'
+            && request.resource.data.niveau in ['discipulateur', 'evangelisateur']
+            && id == request.auth.uid + '_' + request.resource.data.niveau
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.memberUid == request.auth.uid
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.responsableUid == request.resource.data.responsableUid;
+          allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statut'])
+            && ((inAsm(orgId, asmId) && resource.data.responsableUid == request.auth.uid
+                 && resource.data.statut in ['propose', 'attente'] && request.resource.data.statut in ['confirme', 'attente'])
+              || ((isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId))
+                 && resource.data.responsableUid != request.auth.uid && resource.data.uid != request.auth.uid
+                 && resource.data.statut == 'confirme' && request.resource.data.statut in ['valide', 'attente']));
+        }
+        // Baptême : demande de la personne, confirmation du responsable, puis validation du pasteur
+        match /baptemes/{id} {
+          allow read: if inAsm(orgId, asmId) && (resource.data.uid == request.auth.uid || resource.data.responsableUid == request.auth.uid)
+            || isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId);
+          allow create: if inAsm(orgId, asmId) && request.resource.data.uid == request.auth.uid && request.resource.data.statut == 'demande'
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.memberUid == request.auth.uid
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.contactId == id
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.responsableUid == request.resource.data.responsableUid;
+          allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statut', 'commentaire'])
+            && ((inAsm(orgId, asmId) && resource.data.responsableUid == request.auth.uid
+                 && resource.data.statut in ['demande', 'attente'] && request.resource.data.statut in ['confirme', 'attente'])
+              || ((isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId))
+                 && resource.data.responsableUid != request.auth.uid && resource.data.uid != request.auth.uid
+                 && resource.data.statut == 'confirme' && request.resource.data.statut in ['valide', 'attente']));
+        }
+        // Résultats : visibles par la personne et son responsable seulement
+        match /evaluations/{id} {
+          allow read: if inAsm(orgId, asmId) && (resource.data.uid == request.auth.uid || resource.data.responsableUid == request.auth.uid);
+          allow create, update: if inAsm(orgId, asmId) && request.resource.data.uid == request.auth.uid
+            && request.resource.data.statut == 'en_attente' && (resource == null || resource.data.statut != 'valide')
+            && id == request.auth.uid + '_' + request.resource.data.courseId
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.memberUid == request.auth.uid
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/liens/$(request.resource.data.code)).data.responsableUid == request.resource.data.responsableUid;
+          // Le responsable valide ou renvoie à revoir, sans pouvoir changer les réponses
+          allow update: if inAsm(orgId, asmId) && resource.data.responsableUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statut', 'commentaire'])
+            && request.resource.data.statut in ['valide', 'a_revoir'];
+        }
+        // La plateforme ne voit que le nom et les chiffres globaux, jamais les données personnelles
+        allow read: if isPlatformAdmin() || isOrgAdmin(orgId) || inAsm(orgId, asmId);
+        allow create: if isPlatformAdmin() || isOrgAdmin(orgId)
+          || (selfChurch(orgId) && asmId == request.auth.uid + 'a');
+        // Le résumé chiffré (stats) est mis à jour par les responsables de l'assemblée
+        allow update: if isOrgAdmin(orgId)
+          || (inAsm(orgId, asmId) && role() in ['asm_admin', 'discipulateur']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stats']))
+          // Renommer sa propre assemblée (nom et ville uniquement)
+          || (isAsmAdmin(orgId, asmId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'city'])
+              && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+              && request.resource.data.get('city', '') is string && request.resource.data.get('city', '').size() <= 60);
+        allow delete: if isPlatformAdmin();
+
+        // Contacts (données personnelles) : réservés à l'équipe, jamais aux nouveaux convertis
+        // Contacts : jamais visibles des nouveaux convertis ; l'évangélisateur ne voit que les siens
+        match /contacts/{id} {
+          // Le pasteur qui valide un baptême passe la fiche à « Fruit porté », dans la même opération
+          allow update: if (isAsmAdmin(orgId, asmId) || isOrgAdmin(orgId))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage'])
+            && request.resource.data.stage == 'fruit'
+            && get(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/baptemes/$(id)).data.statut == 'confirme'
+            && getAfter(/databases/$(database)/documents/orgs/$(orgId)/assemblies/$(asmId)/baptemes/$(id)).data.statut == 'valide';
+          allow read: if isField(orgId, asmId)
+            && (role() != 'evangelisateur' || resource.data.assignedUid == request.auth.uid);
+          // Création normale, ou restauration d'une sauvegarde par un administrateur (champ restored)
+          allow create: if isField(orgId, asmId)
+            && ((role() in ['org_admin', 'asm_admin'] && request.resource.data.get('restored', false) == true)
+              || (role() in ['org_admin', 'asm_admin', 'evangelisateur']
+                  && request.resource.data.createdBy == request.auth.uid
+                  && (role() != 'evangelisateur' || request.resource.data.assignedUid == request.auth.uid)));
+          // Modification : seul celui qui a enregistré le contact peut tout modifier.
+          // Le discipulateur ajoute seulement le suivi (étape, notes et date de rappel).
+          // Les administrateurs ne modifient pas : ils peuvent supprimer ou TRANSFÉRER la fiche à un autre évangélisateur de l'assemblée.
+          allow update: if isField(orgId, asmId)
+            && (
+              (request.resource.data.createdBy == resource.data.createdBy
+                && (resource.data.createdBy == request.auth.uid
+                    || (role() == 'discipulateur'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'remindAt'])
+                        && request.resource.data.get('remindAt', '') is string && request.resource.data.get('remindAt', '').size() <= 10))
+                && (role() != 'evangelisateur'
+                    || (resource.data.assignedUid == request.auth.uid && request.resource.data.assignedUid == request.auth.uid)))
+              || (role() in ['org_admin', 'asm_admin']
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedUid', 'assignedTo', 'createdBy'])
+                  && request.resource.data.createdBy == request.resource.data.assignedUid
+                  && get(/databases/$(database)/documents/users/$(request.resource.data.assignedUid)).data.role == 'evangelisateur'
+                  && get(/databases/$(database)/documents/users/$(request.resource.data.assignedUid)).data.asmId == asmId)
+            );
+          allow delete: if isField(orgId, asmId)
+            && (role() in ['org_admin', 'asm_admin']
+                || (role() == 'evangelisateur' && resource.data.assignedUid == request.auth.uid));
+        }
+
+        // Prières : chacun crée les siennes ; modification par l'auteur ou les responsables
+        match /prayers/{id} {
+          allow read: if inAsm(orgId, asmId);
+          allow create: if inAsm(orgId, asmId)
+            && (request.resource.data.createdBy == request.auth.uid
+                || (role() in ['org_admin', 'asm_admin'] && request.resource.data.get('restored', false) == true));
+          allow update: if inAsm(orgId, asmId)
+            && request.resource.data.createdBy == resource.data.createdBy
+            && (resource.data.createdBy == request.auth.uid || role() in ['org_admin', 'asm_admin', 'discipulateur']);
+          allow delete: if inAsm(orgId, asmId)
+            && (resource.data.createdBy == request.auth.uid || role() in ['org_admin', 'asm_admin']);
+        }
+
+        // Événements : créés par l'équipe ; chaque membre ne peut ajouter QUE sa propre inscription (regs.<uid>)
+        match /events/{id} {
+          allow read: if inAsm(orgId, asmId);
+          allow create: if inAsm(orgId, asmId) && role() != 'nouveau_converti'
+            && (request.resource.data.createdBy == request.auth.uid
+                || (role() in ['org_admin', 'asm_admin'] && request.resource.data.get('restored', false) == true));
+          allow update: if inAsm(orgId, asmId)
+            && request.resource.data.createdBy == resource.data.createdBy
+            && (
+              (role() != 'nouveau_converti' && (resource.data.createdBy == request.auth.uid || role() in ['org_admin', 'asm_admin']))
+              || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['regs'])
+                  && request.resource.data.regs.diff(resource.data.regs).affectedKeys().hasOnly([request.auth.uid])
+                  && request.resource.data.regs[request.auth.uid] == true));
+          allow delete: if inAsm(orgId, asmId) && role() != 'nouveau_converti'
+            && (resource.data.createdBy == request.auth.uid || role() in ['org_admin', 'asm_admin']);
+        }
+      }
+    }
+
+    // ---------- notifs : notifications dans l'application (texte générique, jamais de données de contact) ----------
+    // Destinataire : une personne (to) ou un groupe (group) : 'platform', 'org:<église>', 'adm:<assemblée>'
+    function nd() { return request.resource.data; }
+    function validNotif() {
+      return nd().keys().hasOnly(['kind', 'title', 'body', 'to', 'group', 'from', 'at'])
+        && nd().keys().hasAll(['kind', 'title', 'body', 'from', 'at'])
+        && nd().from == request.auth.uid
+        && nd().title is string && nd().title.size() <= 80
+        && nd().body is string && nd().body.size() <= 200
+        && nd().at is number
+        && (('to' in nd()) != ('group' in nd()));
+    }
+    function notifReader() {
+      return signedIn() && (
+        resource.data.get('to', '') == request.auth.uid
+        || (isPlatformAdmin() && resource.data.get('group', '') == 'platform')
+        || (hasProfile() && me().role == 'org_admin' && resource.data.get('group', '') == 'org:' + me().get('orgId', 'x'))
+        || (hasProfile() && me().role == 'asm_admin' && resource.data.get('group', '') == 'adm:' + me().get('asmId', 'x')));
+    }
+    match /notifs/{id} {
+      allow read, delete: if notifReader();
+      allow update: if false;
+      allow create: if signedIn() && validNotif() && (
+        // Parcours de disciple : texte fixe, vers une personne ou les administrateurs de son assemblée
+        (nd().kind == 'parcours' && isActive() && nd().title == 'Mission 365'
+          && nd().body == 'Du nouveau dans le parcours de disciple : ouvrez Formation.'
+          && (nd().get('group', '') == 'adm:' + me().get('asmId', 'x')
+            || (nd().get('to', '') != '' && get(/databases/$(database)/documents/users/$(nd().to)).data.get('orgId', '') == me().orgId))) ||
+        // Demande d'église -> administrateurs de la plateforme
+        (nd().kind == 'church_request' && nd().get('group', '') == 'platform'
+          && hasProfile() && me().get('requestType', '') == 'church' && me().role == 'en_attente')
+        // Demande d'accès -> administrateurs de l'église et de l'assemblée visée
+        || (nd().kind == 'join_request' && hasProfile() && me().role == 'en_attente' && me().get('requestType', '') != 'church'
+          && (nd().get('group', '') == 'org:' + me().get('orgId', 'x') || nd().get('group', '') == 'adm:' + me().get('asmId', 'x')))
+        // Décision de la plateforme sur une demande d'église -> le demandeur
+        || (nd().kind == 'church_decision' && isPlatformAdmin() && nd().get('to', '') != '')
+        // Un membre change d'assemblée -> administrateurs de l'assemblée d'arrivée (qui doit appartenir à la même église)
+        || (nd().kind == 'member_moved' && isActive() && role() == 'org_admin'
+          && nd().get('group', '').matches('^adm:[A-Za-z0-9_-]+$')
+          && exists(/databases/$(database)/documents/orgs/$(me().orgId)/assemblies/$(nd().group.split(':')[1])))
+        // Décision / transfert par un administrateur -> une personne de la même église
+        || (nd().kind in ['member_update', 'transfer'] && isActive() && role() in ['org_admin', 'asm_admin'] && nd().get('to', '') != ''
+          && get(/databases/$(database)/documents/users/$(nd().to)).data.get('orgId', '') == me().orgId));
+    }
+
+    // ---------- notifState : notifications lues ou effacées, propres à chaque personne ----------
+    match /notifState/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // ---------- pushSubs : abonnements push de chaque personne (lus par le serveur d'envoi) ----------
+    match /pushSubs/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['subs', '_ts'])
+        && request.resource.data.subs is list && request.resource.data.subs.size() <= 10;
+    }
+
+    // Tout le reste est interdit
+    match /{document=**} { allow read, write: if false; }
+ 
+
+    // ---------- Canaux de diffusion du réseau ----------
+    // L'administrateur de la plateforme crée les canaux (orgIds vide = toutes les églises) et choisit qui publie :
+    // 'platform' (lui seul) ou 'leaders' (super administrateurs et administrateurs d'assemblée des églises autorisées).
+    // Tout membre actif d'une église autorisée lit les publications. Les publications ne sont jamais modifiées.
+    function chanData(cid) { return get(/databases/$(database)/documents/channels/$(cid)).data; }
+    function inAudience(c) { return c.get('orgIds', []).size() == 0 || me().orgId in c.get('orgIds', []); }
+    function chanReadable(c) { return isPlatformAdmin() || (isActive() && inAudience(c)); }
+    function chanPoster(c) {
+      return isPlatformAdmin() || (isActive() && c.get('posters', 'platform') == 'leaders' && role() in ['org_admin', 'asm_admin'] && inAudience(c));
+    }
+    function validChan(d) {
+      return d.keys().hasOnly(['name', 'description', 'icon', 'orgIds', 'posters', 'createdAt', 'lastPostAt'])
+        && d.name is string && d.name.size() >= 2 && d.name.size() <= 60
+        && d.get('description', '') is string && d.get('description', '').size() <= 200
+        && d.get('icon', '') is string && d.get('icon', '').size() <= 8
+        && d.get('orgIds', []) is list && d.get('orgIds', []).size() <= 200
+        && d.get('posters', 'platform') in ['platform', 'leaders'];
+    }
+
+    match /channels/{cid} {
+      allow read: if isActive() || isPlatformAdmin();
+      allow create: if isPlatformAdmin() && validChan(request.resource.data);
+      allow update: if (isPlatformAdmin() && validChan(request.resource.data))
+        || (chanPoster(resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastPostAt'])
+            && request.resource.data.lastPostAt is number);
+      allow delete: if isPlatformAdmin();
+
+      match /posts/{pid} {
+        allow read: if chanReadable(chanData(cid));
+        allow create: if chanPoster(chanData(cid))
+          && request.resource.data.keys().hasOnly(['text', 'kind', 'link', 'authorUid', 'authorName', 'orgName', 'at'])
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 2000
+          && request.resource.data.kind in ['temoignage', 'message', 'predication']
+          && request.resource.data.get('link', '') is string && request.resource.data.get('link', '').size() <= 300
+          && (request.resource.data.get('link', '') == '' || request.resource.data.get('link', '').matches('https://.*'))
+          && request.resource.data.get('authorName', '') is string && request.resource.data.get('authorName', '').size() <= 80
+          && request.resource.data.get('orgName', '') is string && request.resource.data.get('orgName', '').size() <= 80
+          && request.resource.data.at is number;
+        allow update: if false;
+        allow delete: if isPlatformAdmin() || (signedIn() && resource.data.authorUid == request.auth.uid);
+      }
+    }
+
+    // Abonnements : chacun gère les siens (sert à envoyer les notifications)
+    match /subs/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if isActive() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['ids', 'orgId'])
+        && request.resource.data.ids is list && request.resource.data.ids.size() <= 30
+        && request.resource.data.orgId == me().orgId;
+    }
+
+    // Signalements de publications : visibles par l'administrateur de la plateforme seulement
+    match /channelReports/{rid} {
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly(['channelId', 'postId', 'uid', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && rid == request.resource.data.postId + '_' + request.auth.uid
+        && request.resource.data.at is number
+        && chanReadable(chanData(request.resource.data.channelId));
+      allow read, delete: if isPlatformAdmin();
+      allow update: if false;
+    }
+  }
+}

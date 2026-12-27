@@ -1,16 +1,27 @@
+MISSION 365 - MISE EN LIGNE EN 8 ÉTAPES (à suivre dans l'ordre)
 
-RENOMMER UNE ASSEMBLÉE (v22)
-- Super administrateur : onglet « Assemblées », bouton « Modifier le nom » sur chaque assemblée (nom et ville).
-- Administrateur d'assemblée : onglet « Utilisateurs », carte « Votre assemblée » (sa propre assemblée seulement).
-- Obligatoire : republier firestore.rules (l'administrateur d'assemblée peut désormais modifier le nom et la ville de la sienne, rien d'autre).
+ 1. Créez un projet Firebase (console.firebase.google.com) : activez Authentication (e-mail/mot de passe) et Firestore.
+ 2. Mettez le contenu du dossier mission365 dans un dépôt GitHub (netlify.toml à la racine).
+ 3. Netlify > Add new site > Import an existing project > ce dépôt. Commande de build : vide. Dossier à publier : . (point).
+    (Ne PAS glisser-déposer le dossier : les fonctions serveur ne marcheraient pas.)
+ 4. Firebase > Authentication > Paramètres > Domaines autorisés : ajoutez l'adresse du site Netlify.
+ 5. Firebase > Firestore > Règles : copiez firestore.rules, puis Publier. À refaire à CHAQUE nouvelle version.
+ 6. Netlify > Site configuration > Environment variables : FIREBASE_SERVICE_ACCOUNT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY,
+    ANTHROPIC_API_KEY (détails dans « Fonctions serveur » plus bas). Puis redéployez.
+ 7. Vérifiez : ouvrez https://VOTRE-SITE/.netlify/functions/push. {"key":"..."} = tout est bon. 404 = fonctions absentes. 501 = variables manquantes.
+ 8. AVANT de partager le lien : ouvrez le site, touchez « Première installation de la plateforme » et créez VOTRE compte
+    (il devient Administrateur de la plateforme ; possible une seule fois).
 
-NOUVEAU DESIGN (v21)
-- Fond ivoire, marine et or (les couleurs suivent toujours la personnalisation de l'église), titres en serif (Fraunces) et texte Inter, icônes fines à la place des emojis.
-- Nouveaux : en-tête clair avec cloche, barre du bas à 4 onglets avec trait doré, carte « Âmes accompagnées sur 365 » avec les 4 étapes, liste de contacts avec boutons Appeler / SMS de 44 px, filtres en pastilles, prières en deux onglets (À prier / Exaucées), demandes d'accès en cartes, écran de connexion avec bandeau marine.
-- Fichier theme.css (chargé après tailwind.css) : c'est lui qui porte le design. Les polices viennent de Google Fonts : sans internet, l'application utilise une police de secours (Georgia / police du téléphone).
-- Présentation d'ouverture avec fond musical : la présentation (5 écrans) s'affiche au premier lancement, puis via « Revoir la présentation » sur l'écran de connexion. Un bouton haut-parleur (en haut à gauche) coupe ou remet la musique ; le choix est mémorisé. La musique démarre au premier toucher (les téléphones interdisent le son avant) et s'arrête en fondu à la fin de la présentation.
-- Musique : par défaut, des nappes douces générées par le téléphone (aucun fichier, aucun droit d'auteur). Pour votre propre musique LIBRE DE DROITS : déposez un fichier music/ambiance.mp3 à côté de index.html (il remplace la synthèse). Vérifiez la licence avant de publier une musique.
-- Non repris dans le code (maquette seulement) : le compteur « personnes qui prient » (il demanderait une nouvelle donnée et de nouvelles règles).
+Ensuite, chaque semaine : Statistiques > « Télécharger une sauvegarde » (à garder hors du téléphone).
+Mise à jour d'une version : remplacez les fichiers, republiez firestore.rules (étape 5), et c'est tout.
+Fixez TOUJOURS une limite de dépense mensuelle sur le compte Anthropic.
+
+Pour les développeurs : tests (node tests/serveur.test.js, node tests/notifications.test.js) et test des règles Firestore avec l'émulateur
+(cd tests ; npm install ; npm run regles : exige Java). Voir « Tests » plus bas.
+
+==============================================================================
+MODE D'EMPLOI DÉTAILLÉ
+==============================================================================
 
 MISSION 365 - Version multi-églises (Firebase, utilisable hors-ligne)
 
@@ -63,7 +74,7 @@ Déploiement : utilisez l'UNE de ces deux méthodes (jamais le glisser-déposer)
   a) GitHub : mettez le contenu du dossier mission365 dans un dépôt (netlify.toml à la racine), puis Netlify > Add new site > Import an existing project. Commande de build : vide. Dossier à publier : . (point).
   b) Netlify CLI : npm install -g netlify-cli ; netlify login ; dans le dossier du site : netlify init (une fois), puis netlify deploy --prod.
 Vérification obligatoire :
-  - Netlify > Logs > Functions : « assistant », « push » et « delete-church » doivent être listées.
+  - Netlify > Logs > Functions : « assistant », « push », « delete-church », « rappels » et « channel-push » doivent être listées.
   - Ouvrez https://VOTRE-SITE/.netlify/functions/push dans un navigateur : {"key":"..."} = fonctions déployées ET variables présentes. 404 = les fonctions ne sont pas déployées. 501 = variables manquantes.
 Variables d'environnement : à saisir UNIQUEMENT dans Netlify > Site configuration > Environment variables (cochez « Contains secret values » si proposé), puis redéployer. Jamais dans un fichier du site, ni dans un message.
   - FIREBASE_SERVICE_ACCOUNT : Firebase > Paramètres du projet > Comptes de service > Générer une nouvelle clé privée ; collez TOUT le contenu du fichier .json, puis supprimez ce fichier de votre ordinateur. Ce compte a un accès administrateur à Firebase : ne le partagez jamais.
@@ -77,6 +88,11 @@ Tests (sur votre ordinateur, avec Node 18+ ; aucun accès à Firebase)
   node tests/serveur.test.js         push (plusieurs églises, 350 destinataires, reprise, doublons) et suppression d'église
   node tests/notifications.test.js   chaque changement de rôle, d'assemblée et transfert de fiche
 Ces tests utilisent un faux Firestore en mémoire. Les règles Firestore ne sont PAS exécutées : après publication, essayez à la main (demande d'accès, validation, changement de rôle et d'assemblée, transfert).
+
+Test des règles Firestore (émulateur : les règles sont réellement exécutées)
+  cd tests ; npm install ; npm run regles
+  Exige Node 18+ et Java. Vérifie : qui peut renommer une assemblée, qui peut lire les contacts, changements de rôle, demandes d'accès par code, codes d'invitation, quota de l'assistant IA.
+  À relancer après toute modification de firestore.rules, AVANT de la publier.
 
 Assistant IA (optionnel)
 Sans cette étape, l'assistant propose seulement des versets. Pour l'activer : déploiement avec fonctions serveur (voir « Fonctions serveur »), puis variable ANTHROPIC_API_KEY dans Netlify.
@@ -103,3 +119,67 @@ Modifier le code
 Le code source est dans src/app.jsx. Après chaque modification, recompilez avec :
   npx esbuild src/app.jsx --jsx=transform --target=es2018 --minify --outfile=app.js
 puis incrémentez le nom du cache (mission365-vN) dans sw.js. Ne modifiez jamais app.js directement.
+
+==============================================================================
+HISTORIQUE DES VERSIONS
+==============================================================================
+
+CANAUX DE DIFFUSION DU RÉSEAU (v24e)
+- Menu « Canaux » pour tous les membres : témoignages, messages et prédications partagés entre les églises. C'est de la DIFFUSION (on lit, on s'abonne), pas une discussion ouverte.
+- L'Administrateur de la plateforme (onglet « Canaux » de son espace > « Gérer les canaux ») crée les canaux, choisit les églises autorisées (ou toutes) et qui publie : lui seul, ou aussi les super administrateurs et administrateurs d'assemblée des églises autorisées. Il traite aussi les signalements (retirer le message ou ignorer).
+- Publication : texte (2000 caractères), type (témoignage, message, prédication), lien vidéo ou audio facultatif (https seulement, par exemple YouTube : aucun fichier n'est stocké). Les abonnés reçoivent une notification push ; un point orange signale les nouveautés.
+- Chaque membre peut signaler un message ; l'auteur ou la plateforme peut le supprimer.
+- Nouvelle fonction serveur « channel-push » (revérifie les droits de l'auteur, puis notifie les abonnés des églises autorisées).
+- À FAIRE à la mise à jour : republier firestore.rules (nouvelles collections channels, subs, channelReports). SANS cela, l'écran Canaux affiche des erreurs d'accès. Lancez d'abord « npm run regles » dans tests/ (de nouveaux cas couvrent les canaux).
+- Tests : node tests/canaux.test.js
+- Pas encore inclus : « Amen » et commentaires, envoi de fichiers (audio ou vidéo hébergés), détection d'une personne déjà suivie par une autre église.
+
+FICHE ÉLARGIE (v24d)
+- Tous les champs sont facultatifs. Identité : année de naissance (l'âge est calculé), sexe, situation familiale, profession. Spirituel : baptisé(e), église d'origine, sujet de prière. Contact : WhatsApp (si différent du téléphone), e-mail, adresse ou repère. Affermissement : souhaite suivre les cours d'affermissement (oui / non / à proposer plus tard).
+- Évangélisation : le formulaire d'ajout reste court ; « ＋ Plus de détails » déplie les nouveaux champs. Le bouton de modification ouvre maintenant toute la fiche (nom, téléphone, quartier et détails), et plus seulement le numéro.
+- Suivi des Âmes : la fiche affiche les informations renseignées en lecture seule ; la personne qui a enregistré le contact peut « Compléter ou modifier la fiche ». Les fiches qui souhaitent les cours portent « 🎓 Souhaite les cours d'affermissement ».
+- Le bouton WhatsApp utilise le numéro WhatsApp s'il est renseigné. L'export CSV contient les nouvelles colonnes. Les sauvegardes et restaurations les conservent.
+- Règles Firestore : inchangées. Seule la personne qui a enregistré la fiche peut la modifier (le discipulateur ne change toujours que l'étape, les notes et le rappel).
+- Conseil : n'enregistrez le sujet de prière, l'adresse et l'e-mail qu'avec l'accord de la personne.
+
+NOUVEAU TABLEAU DE BORD (v24c)
+- Bandeau « X personnes à recontacter » en tête (il ouvre Évangélisation pour un évangélisateur, Suivi des Âmes pour les autres), anneau de progression vers 365 avec la légende des quatre étapes, courbe des nouveaux contacts (7 derniers jours comparés aux 7 d'avant ; touchez un jour pour voir sa valeur), classement des 3 premiers quartiers + « Autres », puis Discipolat, Prières exaucées et prochaine activité.
+- Statistiques : répartition par étape en anneau ; barres plus fines.
+- CORRECTION des rappels : un évangélisateur n'a pas l'écran « Suivi des Âmes ». Dans Évangélisation, chaque fiche qu'il a enregistrée affiche maintenant « ⏰ À recontacter », un bouton « ✓ Recontacté » et un bouton « ⏰ Rappel » (choix de la date). La notification dit désormais « Ouvrez l'application ».
+- Aucune nouvelle règle Firestore.
+
+AMÉLIORATIONS DE TERRAIN (v24b)
+- WhatsApp : un bouton vert à côté d'Appeler et SMS ouvre la conversation WhatsApp avec le numéro de la fiche. Pour les numéros locaux (06…), l'administrateur de l'église renseigne l'indicatif du pays dans Personnalisation (ex. 242) ; sans indicatif, seuls les numéros saisis avec « + » fonctionnent.
+- « ✓ J'ai recontacté cette personne » (Suivi des Âmes, fiche) : ajoute une note datée « Recontacté(e) » et efface le rappel en un geste.
+- Saisie rapide (Évangélisation) : le quartier choisi est mémorisé, le curseur est déjà dans « Nom », le bouton « Enregistrer et en ajouter un autre » garde le formulaire ouvert, et un numéro déjà enregistré est signalé avant de créer un doublon.
+- Rapport du mois (Statistiques et Rapports) : nouvelles personnes, personnes suivies, notes ajoutées, fiches à recontacter, situation par étape et détail par personne, à partager en texte (WhatsApp, e-mail) ou à copier. Limite : l'historique des changements d'étape n'est pas enregistré, le rapport montre donc la situation actuelle.
+- Délai du rappel automatique réglable par église (Personnalisation) : 3 à 30 jours, ou aucun. Lu par la fonction « rappels ». Les églises qui n'ont rien réglé gardent 7 jours.
+- Aucune nouvelle règle Firestore dans cette version : pas de republication nécessaire (si vous avez déjà publié celle de la v24).
+
+RAPPELS DE SUIVI (v24)
+- Deux déclencheurs, au choix de la personne qui suit la fiche : (1) une date de rappel choisie dans la fiche (Suivi des Âmes > « Rappel de suivi ») ; (2) un rappel automatique après 7 jours sans nouvelle note (les fiches « Fruit porté » sont exclues). Ajouter une note efface la date choisie.
+- Le responsable de la fiche (celui qui l'a enregistrée ou à qui elle a été transférée) reçoit UNE notification par jour, groupée (« 3 personnes attendent de vos nouvelles »), jamais le nom d'un contact. Elle apparaît dans la cloche 🔔 et, si le push est activé, sur le téléphone. Dans la liste, les fiches concernées portent « ⏰ À recontacter ».
+- Fonction planifiée « rappels » : tous les jours à 07:00 UTC (08:00 à Brazzaville), réglée dans netlify.toml. Elle exige les fonctions serveur et FIREBASE_SERVICE_ACCOUNT. Facultatif : variable REMINDER_DELAY_DAYS pour changer le délai de 7 jours.
+- À FAIRE à la mise à jour : republier firestore.rules (le discipulateur peut maintenant fixer une date de rappel). Pour essayer tout de suite : Netlify > Functions > rappels > Run now (ou attendre le lendemain matin).
+- Tests : node tests/rappels.test.js
+
+CODES D'INVITATION (v23)
+- Le code d'invitation ne garde plus une copie du nom de l'église ni de l'assemblée (elle n'était lue nulle part et devenait périmée après un renommage). Aucune action requise ; les anciens codes continuent de fonctionner.
+- Ajout du test des règles Firestore avec l'émulateur (dossier tests/) et de ce guide en 8 étapes.
+
+RENOMMER UNE ASSEMBLÉE (v22)
+- Super administrateur : onglet « Assemblées », bouton « Modifier le nom » sur chaque assemblée (nom et ville).
+- Administrateur d'assemblée : onglet « Utilisateurs », carte « Votre assemblée » (sa propre assemblée seulement).
+- Obligatoire : republier firestore.rules (l'administrateur d'assemblée peut désormais modifier le nom et la ville de la sienne, rien d'autre).
+
+NOUVEAU DESIGN (v21)
+- Fond ivoire, marine et or (les couleurs suivent toujours la personnalisation de l'église), titres en serif (Fraunces) et texte Inter, icônes fines à la place des emojis.
+- Nouveaux : en-tête clair avec cloche, barre du bas à 4 onglets avec trait doré, carte « Âmes accompagnées sur 365 » avec les 4 étapes, liste de contacts avec boutons Appeler / SMS de 44 px, filtres en pastilles, prières en deux onglets (À prier / Exaucées), demandes d'accès en cartes, écran de connexion avec bandeau marine.
+- Fichier theme.css (chargé après tailwind.css) : c'est lui qui porte le design. Les polices viennent de Google Fonts : sans internet, l'application utilise une police de secours (Georgia / police du téléphone).
+- Présentation d'ouverture avec fond musical : la présentation (5 écrans) s'affiche au premier lancement, puis via « Revoir la présentation » sur l'écran de connexion. Un bouton haut-parleur (en haut à gauche) coupe ou remet la musique ; le choix est mémorisé. La musique démarre au premier toucher (les téléphones interdisent le son avant) et s'arrête en fondu à la fin de la présentation.
+- Musique : par défaut, des nappes douces générées par le téléphone (aucun fichier, aucun droit d'auteur). Pour votre propre musique LIBRE DE DROITS : déposez un fichier music/ambiance.mp3 à côté de index.html (il remplace la synthèse). Vérifiez la licence avant de publier une musique.
+- Non repris dans le code (maquette seulement) : le compteur « personnes qui prient » (il demanderait une nouvelle donnée et de nouvelles règles).
+
+Évaluations et accompagnement (v25) : le responsable crée un code depuis Formation > Accompagnement ; la personne le saisit au même endroit ; ses résultats lui sont alors transmis. Republiez firestore.rules.
+
+Assistant biblique : désactivé pour l'instant (menu retiré, fonction serveur rangée dans desactive/assistant.js). ANTHROPIC_API_KEY n'est pas nécessaire. Pour le remettre : replacer le fichier dans netlify/functions/ et rétablir la ligne « assistant » du menu dans src/app.jsx.

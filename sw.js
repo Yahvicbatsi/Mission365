@@ -1,4 +1,4 @@
-const CACHE = "mission365-v27";
+const CACHE = "mission365-v37";
 const SHELL = ["./", "index.html", "app.js", "manifest.json", "icon-192.png", "icon-512.png", "apple-touch-icon.png",
   "tailwind.css", "theme.css", "libs/react.production.min.js", "libs/react-dom.production.min.js",
   "libs/firebase-app-compat.js", "libs/firebase-auth-compat.js", "libs/firebase-firestore-compat.js"];
